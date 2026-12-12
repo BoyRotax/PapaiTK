@@ -5,6 +5,7 @@
  *  1. เพิ่ม action getAttendanceReport (ใช้พิมพ์ใบเช็คชื่อรายเดือน attendance_report.html)
  *  2. แก้ saveRoutineData ให้หาแถวเดิมเจอ (ตัด ' หน้าวันที่ก่อนเทียบ) ไม่เพิ่มแถวซ้ำ
  *  3. เพิ่มทะเบียนใบเสร็จเรียนพิเศษ เลขที่รันต่อเนื่อง (getSpecialReceipts, issueSpecialReceipts)
+ *  4. เพิ่มประวัติการชำระเรียนพิเศษ (ชีต SpecialPaymentLog, getSpecialPaymentLog) และไม่ใช้สลิปเดือนเก่ากับเดือนใหม่
  */
 
 const SHEET_STUDENTS  = "Students";
@@ -17,6 +18,7 @@ const SHEET_SPECIAL   = "SpecialStudents";
 const SHEET_NEWS      = "News";
 const SHEET_ROUTINE   = "DailyRoutine";
 const SHEET_RECEIPTS  = "SpecialReceipts";
+const SHEET_PAYLOG    = "SpecialPaymentLog";
 const RECEIPT_PREFIX  = "SP";   // เลขที่ใบเสร็จ: SP2569-0001 (เริ่ม 0001 ใหม่ทุกปี พ.ศ.)
 const DRIVE_FOLDER_ID = "1kY6uz84wD9oKF3Zg_4sPotO7719BdJ4P"; 
 
@@ -38,6 +40,7 @@ function doGet(e) {
     if (action === "getKitchenData") return createResponse(getKitchenSummary());
     if (action === "getSpecialStudents") return getSpecialStudentsList();
     if (action === "getSpecialReceipts") return getSpecialReceipts();
+    if (action === "getSpecialPaymentLog") return getSpecialPaymentLog(e.parameter.studentId);
     if (action === "getRoutineReport") return getRoutineReport(e.parameter);
     if (action === "getPresentStudents") return getPresentStudents(e.parameter.date);
     if (action === "getAttendanceReport") return getAttendanceReport();   // 🌟 ใหม่
@@ -383,6 +386,7 @@ function saveSpecialStudent(data) {
       }
     }
     
+    getPaymentLogSheet_(); // สร้าง/ตั้งต้นประวัติก่อนเพิ่มแถวใหม่
     var slipUrl = "";
     if (data.base64Slip) { 
         slipUrl = uploadImageToDrive(data.base64Slip, "SLIP_" + sId + "_" + new Date().getTime() + ".jpg");
@@ -396,6 +400,11 @@ function saveSpecialStudent(data) {
     var colDate = updatedHeaders.indexOf("PaymentDate") + 1;
     if(colMonth > 0) sheet.getRange(newRowIndex, colMonth).setValue("'" + (data.paymentMonth || "-"));
     if(colDate > 0) sheet.getRange(newRowIndex, colDate).setValue(data.paymentStatus === "ชำระแล้ว" ? timestamp : "-");
+    appendPaymentLog_({
+      action: "ลงทะเบียน", studentId: sId, fullName: data.fullName, timeSlot: data.timeSlot,
+      paymentMonth: data.paymentMonth, paymentStatus: data.paymentStatus || "ยังไม่ชำระ",
+      paymentDate: data.paymentStatus === "ชำระแล้ว" ? thaiStamp_(new Date()) : "", slipUrl: slipUrl, by: data.by
+    });
     return createResponse({ status: "success", msg: "ลงทะเบียนเรียนพิเศษสำเร็จ!" });
   } catch (e) { return createResponse({ status: "error", msg: e.message }); }
 }
@@ -416,17 +425,43 @@ function updateSpecialPayment(data) {
     }
     
     if(rowIndex === -1) return createResponse({ status: "error", msg: "ไม่พบข้อมูลรหัสนักเรียนในรอบเวลานี้" });
-    if(data.isDropOut === true) { sheet.deleteRow(rowIndex); return createResponse({ status: "success", msg: "ยกเลิกการเรียนพิเศษและลบรายชื่อเรียบร้อย" }); }
+    getPaymentLogSheet_(); // สร้าง/ตั้งต้นประวัติจากข้อมูลเดิม ก่อนจะถูกเขียนทับ
+    var oldRow = sData[rowIndex-1];
+    if(data.isDropOut === true) {
+      appendPaymentLog_({
+        action: "ยกเลิกเรียน", studentId: oldRow[1], fullName: oldRow[2], timeSlot: oldRow[8],
+        paymentMonth: oldRow[colMonth-1], paymentStatus: oldRow[colStatus-1], paymentDate: "", slipUrl: "", by: data.by
+      });
+      sheet.deleteRow(rowIndex);
+      return createResponse({ status: "success", msg: "ยกเลิกการเรียนพิเศษและลบรายชื่อเรียบร้อย" });
+    }
     var timestamp = Utilities.formatDate(new Date(), "GMT+7", "dd/MM/yyyy HH:mm:ss");
-    var slipUrl = sData[rowIndex-1][colSlip-1];
-    if (data.base64Slip) { slipUrl = uploadImageToDrive(data.base64Slip, "SLIP_" + data.studentId + "_" + new Date().getTime() + ".jpg"); }
+    var oldMonth = String(oldRow[colMonth-1] || "").replace(/'/g, "").replace(/\s+/g, " ").trim();
+    var newMonth = String(data.paymentMonth || "").replace(/'/g, "").replace(/\s+/g, " ").trim();
+    var sameMonth = (oldMonth === newMonth);
+    // สลิปเดิมใช้ต่อได้เฉพาะเดือนเดิม ถ้าเปลี่ยนเดือนแล้วไม่ได้แนบสลิปใหม่ ให้ว่างไว้ (สลิปเก่ายังอยู่ในประวัติ)
+    var slipUrl = sameMonth ? oldRow[colSlip-1] : "";
+    if (data.base64Slip) {
+      slipUrl = uploadImageToDrive(data.base64Slip, "SLIP_" + data.studentId + "_" + new Date().getTime() + ".jpg");
+      if (String(slipUrl).indexOf("ERROR") === 0) throw new Error("อัปโหลดสลิปไม่สำเร็จ: " + slipUrl);
+    }
+    // บันทึกซ้ำเดือนเดิมที่ชำระแล้ว ให้คงวันที่ชำระเดิมไว้
+    var keepOldDate = sameMonth && oldRow[colStatus-1] === "ชำระแล้ว" && data.paymentStatus === "ชำระแล้ว" && oldRow[colDate-1] && oldRow[colDate-1] !== "-";
     
     sheet.getRange(rowIndex, colMonth).setValue("'" + data.paymentMonth);
     sheet.getRange(rowIndex, colStatus).setValue(data.paymentStatus); 
     sheet.getRange(rowIndex, colSlip).setValue(slipUrl);
     
-    if(data.paymentStatus === "ชำระแล้ว") { sheet.getRange(rowIndex, colDate).setValue(timestamp); } 
+    if (keepOldDate) { /* คงวันที่เดิม */ }
+    else if(data.paymentStatus === "ชำระแล้ว") { sheet.getRange(rowIndex, colDate).setValue(timestamp); } 
     else { sheet.getRange(rowIndex, colDate).setValue("-"); }
+
+    appendPaymentLog_({
+      action: "อัปเดตการชำระ", studentId: oldRow[1], fullName: oldRow[2], timeSlot: oldRow[8],
+      paymentMonth: data.paymentMonth, paymentStatus: data.paymentStatus,
+      paymentDate: data.paymentStatus === "ชำระแล้ว" ? (keepOldDate ? thaiStamp_(oldRow[colDate-1]) : thaiStamp_(new Date())) : "",
+      slipUrl: slipUrl, by: data.by
+    });
     
     return createResponse({ status: "success", msg: "อัปเดตข้อมูลเรียบร้อย" });
   } catch (e) { return createResponse({ status: "error", msg: e.message }); }
@@ -811,6 +846,77 @@ function getAllHolidays() {
     }
     return createResponse({status: "success", data: h});
   } catch (e) { return createResponse({status: "error", message: e.message}); }
+}
+
+// ==========================================
+// 📒 ประวัติการชำระเรียนพิเศษ (เพิ่มแถวทุกครั้ง ไม่เขียนทับ)
+// ==========================================
+var PAYLOG_HEADERS = ["LoggedAt", "Action", "StudentId", "FullName", "TimeSlot", "PaymentMonth", "PaymentStatus", "PaymentDate", "SlipUrl", "RecordedBy"];
+
+// วันที่ → "dd/MM/พ.ศ. HH:mm:ss" (รับ Date หรือข้อความ)
+function thaiStamp_(v) {
+  if (v instanceof Date && !isNaN(v.getTime())) {
+    var y = Number(Utilities.formatDate(v, "GMT+7", "yyyy")) + 543;
+    return Utilities.formatDate(v, "GMT+7", "dd/MM/") + y + Utilities.formatDate(v, "GMT+7", " HH:mm:ss");
+  }
+  var s = String(v || "").replace(/'/g, "").trim();
+  if (!s || s === "-") return "";
+  var m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(.*)$/);
+  if (m && Number(m[3]) < 2400) return m[1] + "/" + m[2] + "/" + (Number(m[3]) + 543) + m[4];
+  return s;
+}
+
+// คืนชีตประวัติ ถ้ายังไม่มีจะสร้างและใส่ข้อมูลปัจจุบันของทุกคนเป็น "ข้อมูลตั้งต้น"
+function getPaymentLogSheet_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(SHEET_PAYLOG);
+  if (sheet) return sheet;
+  sheet = ss.insertSheet(SHEET_PAYLOG);
+  sheet.appendRow(PAYLOG_HEADERS);
+  sheet.setFrozenRows(1);
+  sheet.getRange("A:J").setNumberFormat("@");
+  var sp = ss.getSheetByName(SHEET_SPECIAL);
+  if (sp && sp.getLastRow() > 1) {
+    var data = sp.getDataRange().getValues(), h = data[0];
+    var cM = h.indexOf("PaymentMonth"), cS = h.indexOf("PaymentStatus"), cD = h.indexOf("PaymentDate"), cU = h.indexOf("SlipUrl");
+    var now = thaiStamp_(new Date()), rows = [];
+    for (var i = 1; i < data.length; i++) {
+      var r = data[i];
+      if (!r[1] && !r[2]) continue;
+      var month = cM >= 0 ? String(r[cM] || "").replace(/'/g, "").trim() : "";
+      if (!month || month === "-") continue;
+      var status = cS >= 0 ? String(r[cS] || "") : "";
+      rows.push([now, "ข้อมูลตั้งต้น", String(r[1] || ""), String(r[2] || ""), String(r[8] || ""), month, status,
+                 status === "ชำระแล้ว" && cD >= 0 ? thaiStamp_(r[cD]) : "", cU >= 0 ? String(r[cU] || "") : "", ""]);
+    }
+    if (rows.length) sheet.getRange(2, 1, rows.length, PAYLOG_HEADERS.length).setNumberFormat("@").setValues(rows);
+  }
+  return sheet;
+}
+
+function appendPaymentLog_(e) {
+  try {
+    var sheet = getPaymentLogSheet_();
+    var row = [thaiStamp_(new Date()), e.action || "", String(e.studentId || ""), String(e.fullName || ""), String(e.timeSlot || ""),
+               String(e.paymentMonth || "").replace(/'/g, "").trim(), String(e.paymentStatus || ""), String(e.paymentDate || ""),
+               String(e.slipUrl || ""), String(e.by || "")];
+    sheet.getRange(sheet.getLastRow() + 1, 1, 1, row.length).setNumberFormat("@").setValues([row]);
+  } catch (err) { /* ไม่ให้การบันทึกประวัติทำให้การบันทึกหลักล้มเหลว */ }
+}
+
+// studentId (ไม่บังคับ) = กรองเฉพาะนักเรียนคนนั้น
+function getSpecialPaymentLog(studentId) {
+  try {
+    var values = getPaymentLogSheet_().getDataRange().getDisplayValues();
+    var out = [];
+    for (var i = 1; i < values.length; i++) {
+      if (studentId && String(values[i][2]) !== String(studentId)) continue;
+      var o = {};
+      PAYLOG_HEADERS.forEach(function (h, j) { o[h] = values[i][j]; });
+      out.push(o);
+    }
+    return createResponse({ status: "success", data: out });
+  } catch (e) { return createResponse({ status: "error", msg: e.message }); }
 }
 
 // ==========================================
