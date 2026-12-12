@@ -107,8 +107,8 @@
                         <input type="text" id="uUsername" class="form-control" placeholder="เช่น teacher01" required>
                     </div>
                     <div class="col-md-6">
-                        <label class="form-label fw-bold small text-danger">รหัสผ่าน *</label>
-                        <input type="text" id="uPassword" class="form-control" placeholder="ตั้งรหัสผ่าน" required>
+                        <label class="form-label fw-bold small text-danger" id="uPasswordLabel">รหัสผ่าน *</label>
+                        <input type="password" id="uPassword" class="form-control" placeholder="ตั้งรหัสผ่าน" autocomplete="new-password">
                     </div>
                     <div class="col-12 bg-light p-3 rounded border">
                         <label class="form-label fw-bold small text-primary"><i class="fas fa-chalkboard-teacher"></i> สำหรับครูประจำชั้น (ระบุห้องเรียน)</label>
@@ -196,7 +196,7 @@
                     { 
                         data: null, 
                         render: function(data, type, row) {
-                            let btnEdit = `<button class="btn btn-sm btn-outline-primary me-1" onclick="openEditModal('${row.Username}', '${row.Name}', '${row.Role}', '${row.ClassLevel}', '${row.Room}', '${row.Password}', '${row.Status}')"><i class="fas fa-edit"></i></button>`;
+                            let btnEdit = `<button class="btn btn-sm btn-outline-primary me-1" onclick="openEditModal('${row.Username}', '${row.Name}', '${row.Role}', '${row.ClassLevel}', '${row.Room}', '${row.Status}')"><i class="fas fa-edit"></i></button>`;
                             let btnDel = row.Role !== 'Admin' ? `<button class="btn btn-sm btn-outline-danger" onclick="deleteUser('${row.Username}')"><i class="fas fa-trash"></i></button>` : '';
                             return btnEdit + btnDel;
                         }
@@ -215,6 +215,8 @@
         document.getElementById('uUsername').value = "";
         document.getElementById('uUsername').readOnly = false;
         document.getElementById('uPassword').value = "";
+        document.getElementById('uPassword').placeholder = "ตั้งรหัสผ่าน";
+        document.getElementById('uPasswordLabel').innerText = "รหัสผ่าน *";
         document.getElementById('uRole').value = "Teacher";
         document.getElementById('uClass').value = "";
         document.getElementById('uRoom').value = "";
@@ -223,13 +225,15 @@
         new bootstrap.Modal(document.getElementById('userModal')).show();
     }
 
-    function openEditModal(username, name, role, cls, rm, pass, status) {
+    function openEditModal(username, name, role, cls, rm, status) {
         document.getElementById('isEdit').value = "true";
         document.getElementById('oldUsername').value = username;
         document.getElementById('uName').value = name;
         document.getElementById('uUsername').value = username;
         document.getElementById('uUsername').readOnly = true; // ล็อกไม่ให้แก้ Username
-        document.getElementById('uPassword').value = pass;
+        document.getElementById('uPassword').value = "";
+        document.getElementById('uPassword').placeholder = "เว้นว่างไว้ = ใช้รหัสผ่านเดิม";
+        document.getElementById('uPasswordLabel').innerText = "รหัสผ่านใหม่ (ถ้าต้องการเปลี่ยน)";
         document.getElementById('uRole').value = role;
         document.getElementById('uClass').value = cls === "undefined" ? "" : cls;
         document.getElementById('uRoom').value = rm === "undefined" ? "" : rm;
@@ -252,7 +256,7 @@
             Status: document.querySelector('input[name="uStatus"]:checked').value
         };
 
-        if(!payload.Username || !payload.Password || !payload.Name) {
+        if(!payload.Username || !payload.Name || (!payload.isEdit && !payload.Password)) {
             return Swal.fire('ข้อมูลไม่ครบ', 'กรุณากรอกข้อมูลในช่องที่มี * ให้ครบถ้วน', 'warning');
         }
 

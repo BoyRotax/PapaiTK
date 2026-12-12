@@ -6,6 +6,7 @@
  *  2. แก้ saveRoutineData ให้หาแถวเดิมเจอ (ตัด ' หน้าวันที่ก่อนเทียบ) ไม่เพิ่มแถวซ้ำ
  *  3. เพิ่มทะเบียนใบเสร็จเรียนพิเศษ เลขที่รันต่อเนื่อง (getSpecialReceipts, issueSpecialReceipts)
  *  4. เพิ่มประวัติการชำระเรียนพิเศษ (ชีต SpecialPaymentLog, getSpecialPaymentLog) และไม่ใช้สลิปเดือนเก่ากับเดือนใหม่
+ *  5. getUsers ไม่ส่งรหัสผ่านออกไป, saveUser แก้ไขโดยเว้นรหัสผ่านว่าง = ใช้รหัสเดิม
  */
 
 const SHEET_STUDENTS  = "Students";
@@ -140,7 +141,7 @@ function getAllUsers() {
     var users = [];
     for (var i = 1; i < data.length; i++) {
       users.push({
-        Username: data[i][1], Password: data[i][2], Name: data[i][3],
+        Username: data[i][1], Name: data[i][3], // ไม่ส่งรหัสผ่านออกไป
         Role: data[i][4], ClassLevel: data[i][5], Room: data[i][6], Status: data[i][7]
       });
     }
@@ -164,8 +165,13 @@ function saveUserData(dataParam) {
       }
     }
 
+    var password = String(dataObj.Password || "").trim();
+    // แก้ไขผู้ใช้: เว้นรหัสผ่านว่าง = ใช้รหัสเดิม (getUsers ไม่ส่งรหัสผ่านให้หน้าเว็บแล้ว)
+    if (dataObj.isEdit === true && !password && rowIndex > -1) password = data[rowIndex - 1][2];
+    if (!password) return createResponse({status: "error", msg: "กรุณาตั้งรหัสผ่าน"});
+
     var rowData = [
-      timestamp, dataObj.Username, dataObj.Password, dataObj.Name, 
+      timestamp, dataObj.Username, password, dataObj.Name, 
       dataObj.Role, dataObj.ClassLevel || "", dataObj.Room || "", dataObj.Status || "เปิดใช้งาน"
     ];
 
