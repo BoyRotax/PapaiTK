@@ -4,6 +4,7 @@
  * การแก้ไขจากฉบับเดิม (ดู apps-script/README.md):
  *  1. เพิ่ม action getAttendanceReport (ใช้พิมพ์ใบเช็คชื่อรายเดือน attendance_report.html)
  *  2. แก้ saveRoutineData ให้หาแถวเดิมเจอ (ตัด ' หน้าวันที่ก่อนเทียบ) ไม่เพิ่มแถวซ้ำ
+ *  3. เพิ่มทะเบียนใบเสร็จเรียนพิเศษ เลขที่รันต่อเนื่อง (getSpecialReceipts, issueSpecialReceipts)
  */
 
 const SHEET_STUDENTS  = "Students";
@@ -15,6 +16,8 @@ const SHEET_HOLIDAYS  = "Holidays";
 const SHEET_SPECIAL   = "SpecialStudents";
 const SHEET_NEWS      = "News";
 const SHEET_ROUTINE   = "DailyRoutine";
+const SHEET_RECEIPTS  = "SpecialReceipts";
+const RECEIPT_PREFIX  = "SP";   // เลขที่ใบเสร็จ: SP2569-0001 (เริ่ม 0001 ใหม่ทุกปี พ.ศ.)
 const DRIVE_FOLDER_ID = "1kY6uz84wD9oKF3Zg_4sPotO7719BdJ4P"; 
 
 function forceDriveAuth() {
@@ -34,6 +37,7 @@ function doGet(e) {
     if (action === "checkHoliday") return createResponse(checkHoliday(e.parameter.date));
     if (action === "getKitchenData") return createResponse(getKitchenSummary());
     if (action === "getSpecialStudents") return getSpecialStudentsList();
+    if (action === "getSpecialReceipts") return getSpecialReceipts();
     if (action === "getRoutineReport") return getRoutineReport(e.parameter);
     if (action === "getPresentStudents") return getPresentStudents(e.parameter.date);
     if (action === "getAttendanceReport") return getAttendanceReport();   // 🌟 ใหม่
@@ -89,6 +93,10 @@ function doPost(e) {
       var payload = typeof requestData.data === 'string' ? JSON.parse(requestData.data) : (requestData.data || requestData);
       return updateSpecialPayment(payload);
     }
+    if (action === "issueSpecialReceipts") {
+      var payload = typeof requestData.data === 'string' ? JSON.parse(requestData.data) : (requestData.data || requestData);
+      return issueSpecialReceipts(payload);
+    }
     if (action === "saveNews") {
       var payload = typeof requestData.data === 'string' ? JSON.parse(requestData.data) : (requestData.data || requestData);
       return saveNewsData(payload);
@@ -109,6 +117,7 @@ function doPost(e) {
     if (e.parameter && e.parameter.action) {
       if (e.parameter.action === "saveSpecialStudent") return saveSpecialStudent(JSON.parse(e.parameter.data));
       if (e.parameter.action === "updateSpecialPayment") return updateSpecialPayment(JSON.parse(e.parameter.data));
+      if (e.parameter.action === "issueSpecialReceipts") return issueSpecialReceipts(JSON.parse(e.parameter.data));
       if (e.parameter.action === "saveRoutine") return saveRoutineData(JSON.parse(e.parameter.data));
       if (e.parameter.action === "saveUser") return saveUserData(JSON.parse(e.parameter.data));
       if (e.parameter.action === "saveSettings") return saveSettingsData(JSON.parse(e.parameter.data));
@@ -802,6 +811,111 @@ function getAllHolidays() {
     }
     return createResponse({status: "success", data: h});
   } catch (e) { return createResponse({status: "error", message: e.message}); }
+}
+
+// ==========================================
+// 🧾 ทะเบียนใบเสร็จเรียนพิเศษ (เลขที่รันต่อเนื่อง)
+// ==========================================
+var RECEIPT_HEADERS = ["ReceiptNo", "Year", "Seq", "IssuedAt", "StudentId", "FullName", "TimeSlot", "PaymentMonth", "Amount", "Method", "Receiver", "PaymentDate"];
+
+function getReceiptSheet_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(SHEET_RECEIPTS);
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEET_RECEIPTS);
+    sheet.appendRow(RECEIPT_HEADERS);
+    sheet.setFrozenRows(1);
+    sheet.getRange("A:L").setNumberFormat("@"); // เก็บเป็นข้อความ กัน Sheets แปลงเดือน/วันที่เอง
+  }
+  return sheet;
+}
+
+// รอบ 17:00-18:00 ระเบียนเก่าเขียน (600 บ.) ปัจจุบัน 500 บ. ให้ถือเป็นรอบเดียวกัน
+function receiptSlotKey_(slot) {
+  return String(slot || "").replace(/'/g, "").replace(/\(\s*\d+\s*บ\.?\s*\)/g, "").replace(/\s+/g, " ").trim();
+}
+function receiptMonthKey_(m) { return String(m || "").replace(/'/g, "").replace(/\s+/g, " ").trim(); }
+function receiptKey_(studentId, slot, month) {
+  return String(studentId || "").trim() + "|" + receiptSlotKey_(slot) + "|" + receiptMonthKey_(month);
+}
+
+function receiptRowToObj_(row) {
+  var o = {};
+  RECEIPT_HEADERS.forEach(function (h, i) { o[h] = row[i]; });
+  o.Amount = Number(o.Amount) || 0;
+  o.Seq = Number(o.Seq) || 0;
+  return o;
+}
+
+function getSpecialReceipts() {
+  try {
+    var sheet = getReceiptSheet_();
+    var values = sheet.getDataRange().getDisplayValues();
+    var out = [];
+    for (var i = 1; i < values.length; i++) if (values[i][0]) out.push(receiptRowToObj_(values[i]));
+    return createResponse({ status: "success", data: out });
+  } catch (e) { return createResponse({ status: "error", msg: e.message }); }
+}
+
+// payload.items = [{ studentId, fullName, timeSlot, paymentMonth, amount, method, receiver, paymentDate }]
+// คืนค่า data = ใบเสร็จตามลำดับเดิม; ถ้าเคยออกแล้ว (นักเรียน+รอบ+เดือนเดียวกัน) จะคืนใบเดิม พร้อม reprint: true
+function issueSpecialReceipts(payload) {
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(30000);
+  } catch (e) {
+    return createResponse({ status: "error", msg: "ระบบกำลังออกเลขที่ใบเสร็จให้ผู้ใช้อื่น กรุณาลองใหม่อีกครั้ง" });
+  }
+  try {
+    var items = (payload && payload.items) || [];
+    if (!items.length) return createResponse({ status: "error", msg: "ไม่มีรายการที่ต้องออกใบเสร็จ" });
+
+    var sheet = getReceiptSheet_();
+    var values = sheet.getDataRange().getDisplayValues();
+    var now = new Date();
+    var year = Number(Utilities.formatDate(now, "GMT+7", "yyyy")) + 543;
+    var issuedAt = Utilities.formatDate(now, "GMT+7", "dd/MM/") + year + Utilities.formatDate(now, "GMT+7", " HH:mm:ss");
+
+    var existing = {}, maxSeq = 0;
+    for (var i = 1; i < values.length; i++) {
+      var r = values[i];
+      if (!r[0]) continue;
+      existing[receiptKey_(r[4], r[6], r[7])] = receiptRowToObj_(r);
+      if (Number(r[1]) === year) maxSeq = Math.max(maxSeq, Number(r[2]) || 0);
+    }
+
+    var result = [], newRows = [];
+    items.forEach(function (it) {
+      var key = receiptKey_(it.studentId, it.timeSlot, it.paymentMonth);
+      if (existing[key]) {
+        result.push(Object.assign({}, existing[key], { reprint: true }));
+        return;
+      }
+      maxSeq++;
+      var row = [
+        RECEIPT_PREFIX + year + "-" + String(maxSeq).padStart(4, "0"),
+        String(year), String(maxSeq), issuedAt,
+        String(it.studentId || ""), String(it.fullName || ""), String(it.timeSlot || ""),
+        receiptMonthKey_(it.paymentMonth), String(Number(it.amount) || 0),
+        String(it.method || ""), String(it.receiver || ""), String(it.paymentDate || "")
+      ];
+      newRows.push(row);
+      var obj = receiptRowToObj_(row);
+      obj.reprint = false;
+      existing[key] = obj; // กันรายการซ้ำในคำขอเดียวกัน
+      result.push(obj);
+    });
+
+    if (newRows.length) {
+      sheet.getRange(sheet.getLastRow() + 1, 1, newRows.length, RECEIPT_HEADERS.length).setNumberFormat("@").setValues(newRows);
+      SpreadsheetApp.flush();
+    }
+    return createResponse({ status: "success", data: result, issued: newRows.length });
+  } catch (e) {
+    return createResponse({ status: "error", msg: e.message });
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function createResponse(obj) { return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON); }
