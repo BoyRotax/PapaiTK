@@ -870,11 +870,12 @@ function thaiStamp_(v) {
 function getPaymentLogSheet_() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheet = ss.getSheetByName(SHEET_PAYLOG);
-  if (sheet) return sheet;
-  sheet = ss.insertSheet(SHEET_PAYLOG);
-  sheet.appendRow(PAYLOG_HEADERS);
-  sheet.setFrozenRows(1);
+  if (sheet && sheet.getLastRow() > 1) return sheet; // มีประวัติแล้ว
+  // ชีตใหม่ หรือแท็บที่สร้างเองแต่ยังไม่มีข้อมูล → ใส่หัวตารางและข้อมูลตั้งต้น
+  if (!sheet) sheet = ss.insertSheet(SHEET_PAYLOG);
   sheet.getRange("A:J").setNumberFormat("@");
+  sheet.getRange(1, 1, 1, PAYLOG_HEADERS.length).setValues([PAYLOG_HEADERS]);
+  sheet.setFrozenRows(1);
   var sp = ss.getSheetByName(SHEET_SPECIAL);
   if (sp && sp.getLastRow() > 1) {
     var data = sp.getDataRange().getValues(), h = data[0];
@@ -892,6 +893,20 @@ function getPaymentLogSheet_() {
     if (rows.length) sheet.getRange(2, 1, rows.length, PAYLOG_HEADERS.length).setNumberFormat("@").setValues(rows);
   }
   return sheet;
+}
+
+/**
+ * ▶ กด Run ฟังก์ชันนี้ครั้งเดียวในหน้า Apps Script เพื่อสร้างชีตใหม่ของระบบเรียนพิเศษ
+ *   - SpecialPaymentLog : ประวัติการชำระ (ใส่ข้อมูลปัจจุบันของทุกคนเป็น "ข้อมูลตั้งต้น")
+ *   - SpecialReceipts   : ทะเบียนใบเสร็จ เลขที่รันต่อเนื่อง
+ * ถ้ามีชีตอยู่แล้วจะไม่ทำซ้ำ (รันซ้ำได้ปลอดภัย)
+ */
+function setupSpecialSheets() {
+  var log = getPaymentLogSheet_();
+  var rec = getReceiptSheet_();
+  var msg = "พร้อมใช้งาน: " + SHEET_PAYLOG + " (" + (log.getLastRow() - 1) + " แถว), " + SHEET_RECEIPTS + " (" + (rec.getLastRow() - 1) + " ใบ)";
+  Logger.log(msg);
+  return msg;
 }
 
 function appendPaymentLog_(e) {
@@ -926,12 +941,11 @@ var RECEIPT_HEADERS = ["ReceiptNo", "Year", "Seq", "IssuedAt", "StudentId", "Ful
 
 function getReceiptSheet_() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName(SHEET_RECEIPTS);
-  if (!sheet) {
-    sheet = ss.insertSheet(SHEET_RECEIPTS);
-    sheet.appendRow(RECEIPT_HEADERS);
-    sheet.setFrozenRows(1);
+  var sheet = ss.getSheetByName(SHEET_RECEIPTS) || ss.insertSheet(SHEET_RECEIPTS);
+  if (sheet.getLastRow() === 0) { // ชีตใหม่ หรือแท็บว่างที่สร้างเอง
     sheet.getRange("A:L").setNumberFormat("@"); // เก็บเป็นข้อความ กัน Sheets แปลงเดือน/วันที่เอง
+    sheet.getRange(1, 1, 1, RECEIPT_HEADERS.length).setValues([RECEIPT_HEADERS]);
+    sheet.setFrozenRows(1);
   }
   return sheet;
 }

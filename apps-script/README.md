@@ -20,6 +20,7 @@
 
 ## วิธีนำไปใช้
 1. เปิดโปรเจกต์ Apps Script → เปิดไฟล์โค้ดเดิม → ลบแล้ววางเนื้อหา `Code.gs` นี้ → บันทึก
+   - สร้างชีตใหม่ของระบบเรียนพิเศษ: เลือกฟังก์ชัน `setupSpecialSheets` ในแถบด้านบน → กด **Run** (ครั้งแรกจะขอสิทธิ์ ให้กดอนุญาต) จะได้ชีต `SpecialPaymentLog` (พร้อมข้อมูลตั้งต้นของทุกคน) และ `SpecialReceipts` รันซ้ำได้ ไม่สร้างซ้ำ
 2. **Deploy → Manage deployments → ไอคอนดินสอ → Version: New version → Deploy** (ใช้ URL เดิม ถ้าเลือก New deployment URL จะเปลี่ยน)
 3. ทดสอบ: เปิด `<WebAppURL>?action=getAttendanceReport` ต้องได้ JSON `{"status":"success","data":[...]}`
    และ `<WebAppURL>?action=getSpecialReceipts` ต้องได้ `{"status":"success","data":[]}` (ครั้งแรกจะสร้างชีต `SpecialReceipts`)
